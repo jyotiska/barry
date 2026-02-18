@@ -1,7 +1,22 @@
-from exceptions import BarryFileException, BarryConversionException, BarryExportException, BarryDFException
+from io import StringIO
+
 import pandas as pd
 import requests
-from StringIO import StringIO
+
+from barry.exceptions import BarryConversionException, BarryDFException, BarryExportException, BarryFileException
+
+
+def _resolve_read_options(skip_header, columns):
+    """Build common Pandas read options for header and column names."""
+    if columns is not None and len(columns) > 0:
+        # Keep legacy behavior: use first row as header source and replace names.
+        header = 0
+    elif skip_header is True:
+        header = None
+    else:
+        header = 0
+
+    return header, columns
 
 
 def detect_file_extension(filename):
@@ -26,7 +41,15 @@ def detect_file_extension(filename):
         raise BarryFileException("Could not determine input file type from file extension")
 
 
-def xls_to_df(filename, skip_rows, skip_header, columns):
+def _build_excel_read_kwargs(skip_rows, skip_header, columns, sheet_name):
+    header, names = _resolve_read_options(skip_header, columns)
+    kwargs = {"skiprows": skip_rows, "header": header, "names": names}
+    if sheet_name is not None:
+        kwargs["sheet_name"] = sheet_name
+    return kwargs
+
+
+def xls_to_df(filename, skip_rows, skip_header, columns, sheet_name=None):
     """Converts a XLS file to Pandas dataframe.
 
     Args:
@@ -41,21 +64,13 @@ def xls_to_df(filename, skip_rows, skip_header, columns):
     """
 
     try:
-        # Check if columns names has been passed
-        if columns is not None and len(columns) > 0:
-            skip_header = 0
-
-        # Check if header needs to be skipped
-        if skip_header is True:
-            skip_header = None
-        else:
-            skip_header = 0
-        return pd.read_excel(filename, skiprows=skip_rows, header=skip_header, names=columns)
+        kwargs = _build_excel_read_kwargs(skip_rows, skip_header, columns, sheet_name)
+        return pd.read_excel(filename, **kwargs)
     except Exception as e:
-        raise BarryConversionException("Could not convert file %s to dataframe" % (filename))
+        raise BarryConversionException("Could not convert file %s to dataframe" % (filename)) from e
 
 
-def xlsx_to_df(filename, skip_rows, skip_header, columns):
+def xlsx_to_df(filename, skip_rows, skip_header, columns, sheet_name=None):
     """Converts a XLSX file to Pandas dataframe.
 
     Args:
@@ -70,21 +85,13 @@ def xlsx_to_df(filename, skip_rows, skip_header, columns):
     """
 
     try:
-        # Check if columns names has been passed
-        if columns is not None and len(columns) > 0:
-            skip_header = 0
-
-        # Check if header needs to be skipped
-        if skip_header is True:
-            skip_header = None
-        else:
-            skip_header = 0
-        return pd.read_excel(filename, skiprows=skip_rows, header=skip_header, names=columns)
+        kwargs = _build_excel_read_kwargs(skip_rows, skip_header, columns, sheet_name)
+        return pd.read_excel(filename, **kwargs)
     except Exception as e:
-        raise BarryConversionException("Could not convert file %s to dataframe" % (filename))
+        raise BarryConversionException("Could not convert file %s to dataframe" % (filename)) from e
 
 
-def csv_to_df(filename, skip_rows, skip_header, columns):
+def csv_to_df(filename, skip_rows, skip_header, columns, delimiter=","):
     """Converts a CSV file to Pandas dataframe.
 
     Args:
@@ -99,21 +106,13 @@ def csv_to_df(filename, skip_rows, skip_header, columns):
     """
 
     try:
-        # Check if columns names has been passed
-        if columns is not None and len(columns) > 0:
-            skip_header = 0
-
-        # Check if header needs to be skipped
-        if skip_header is True:
-            skip_header = None
-        else:
-            skip_header = 0
-        return pd.read_csv(filename, skiprows=skip_rows, header=skip_header, names=columns)
+        header, names = _resolve_read_options(skip_header, columns)
+        return pd.read_csv(filename, skiprows=skip_rows, header=header, names=names, sep=delimiter)
     except Exception as e:
-        raise BarryConversionException("Could not convert file %s to dataframe" % (filename))
+        raise BarryConversionException("Could not convert file %s to dataframe" % (filename)) from e
 
 
-def url_to_df(url, skip_rows, skip_header, columns):
+def url_to_df(url, skip_rows, skip_header, columns, delimiter=","):
     """Converts a CSV from HTTP URL to Pandas dataframe.
 
     Args:
@@ -128,24 +127,50 @@ def url_to_df(url, skip_rows, skip_header, columns):
     """
 
     try:
-        # Check if columns names has been passed
-        if columns is not None and len(columns) > 0:
-            skip_header = 0
-
-        # Check if header needs to be skipped
-        if skip_header is True:
-            skip_header = None
-        else:
-            skip_header = 0
-
-        url_content = requests.get(url).content
-
-        return pd.read_csv(StringIO(url_content), skiprows=skip_rows, header=skip_header, names=columns)
+        header, names = _resolve_read_options(skip_header, columns)
+        response = requests.get(url, timeout=30)
+        response.raise_for_status()
+        return pd.read_csv(
+            StringIO(response.text),
+            skiprows=skip_rows,
+            header=header,
+            names=names,
+            sep=delimiter,
+        )
     except Exception as e:
-        raise BarryConversionException("Could not convert file %s to dataframe" % (filename))
+        raise BarryConversionException("Could not convert file %s to dataframe" % (url)) from e
 
 
-def df_to_xls(df, out_filename):
+def json_to_df(filename, skip_rows, skip_header, columns):
+    """Converts a JSON file to Pandas dataframe."""
+    try:
+        header, names = _resolve_read_options(skip_header, columns)
+        try:
+            df = pd.read_json(filename)
+        except ValueError:
+            df = pd.read_json(filename, lines=True)
+
+        if skip_rows:
+            df = df.iloc[skip_rows:]
+
+        if names is not None and len(names) > 0:
+            if len(names) != len(df.columns):
+                raise BarryConversionException(
+                    "Number of custom columns does not match dataframe columns."
+                )
+            df.columns = names
+        elif header is None:
+            # For headerless mode, align with CSV behavior by replacing headers.
+            df.columns = list(range(len(df.columns)))
+
+        return df
+    except BarryConversionException:
+        raise
+    except Exception as e:
+        raise BarryConversionException("Could not convert file %s to dataframe" % (filename)) from e
+
+
+def df_to_xls(df, out_filename, index=True, sheet_name=None):
     """Writes a Pandas dataframe to a XLS file.
 
     Args:
@@ -156,12 +181,15 @@ def df_to_xls(df, out_filename):
     """
 
     try:
-        df.to_excel(out_filename)
+        kwargs = {"index": index}
+        if sheet_name is not None:
+            kwargs["sheet_name"] = sheet_name
+        df.to_excel(out_filename, **kwargs)
     except Exception as e:
-        raise BarryExportException("Could not write dataframe to file %s" % (out_filename))
+        raise BarryExportException("Could not write dataframe to file %s" % (out_filename)) from e
 
 
-def df_to_xlsx(df, out_filename):
+def df_to_xlsx(df, out_filename, index=True, sheet_name=None):
     """Writes a Pandas dataframe to a XLS file.
 
     Args:
@@ -172,12 +200,15 @@ def df_to_xlsx(df, out_filename):
     """
 
     try:
-        df.to_excel(out_filename)
+        kwargs = {"index": index}
+        if sheet_name is not None:
+            kwargs["sheet_name"] = sheet_name
+        df.to_excel(out_filename, **kwargs)
     except Exception as e:
-        raise BarryExportException("Could not write dataframe to file %s" % (out_filename))
+        raise BarryExportException("Could not write dataframe to file %s" % (out_filename)) from e
 
 
-def df_to_json(df, out_filename):
+def df_to_json(df, out_filename, orient="columns", pretty=False):
     """Writes a Pandas dataframe to a JSON file.
 
     Args:
@@ -188,12 +219,15 @@ def df_to_json(df, out_filename):
     """
 
     try:
-        df.to_json(out_filename)
+        kwargs = {"orient": orient}
+        if pretty:
+            kwargs["indent"] = 2
+        df.to_json(out_filename, **kwargs)
     except Exception as e:
-        raise BarryExportException("Could not write dataframe to file %s" % (out_filename))
+        raise BarryExportException("Could not write dataframe to file %s" % (out_filename)) from e
 
 
-def df_to_csv(df, out_filename):
+def df_to_csv(df, out_filename, index=True):
     """Writes a Pandas dataframe to a CSV file.
 
     Args:
@@ -204,9 +238,9 @@ def df_to_csv(df, out_filename):
     """
 
     try:
-        df.to_csv(out_filename)
+        df.to_csv(out_filename, index=index)
     except Exception as e:
-        raise BarryExportException("Could not write dataframe to file %s" % (out_filename))
+        raise BarryExportException("Could not write dataframe to file %s" % (out_filename)) from e
 
 
 def sort_df(df, sort_column, ascending):
@@ -223,6 +257,54 @@ def sort_df(df, sort_column, ascending):
     """
 
     try:
-        return df.sort(columns=sort_column, ascending=ascending)
+        return df.sort_values(by=sort_column, ascending=ascending)
     except Exception as e:
-        raise BarryDFException("Could not sort dataframe on columns %s" % (sort_column))
+        raise BarryDFException("Could not sort dataframe on columns %s" % (sort_column)) from e
+
+
+def rename_columns(df, rename_map):
+    """Rename DataFrame columns using an old->new mapping."""
+    try:
+        unknown_columns = [name for name in rename_map if name not in df.columns]
+        if unknown_columns:
+            raise BarryDFException(
+                "Could not rename columns. Missing columns: %s"
+                % (",".join(sorted(unknown_columns)))
+            )
+        return df.rename(columns=rename_map)
+    except BarryDFException:
+        raise
+    except Exception as e:
+        raise BarryDFException("Could not rename dataframe columns") from e
+
+
+def select_columns(df, columns):
+    """Select the specified columns from DataFrame."""
+    try:
+        unknown_columns = [name for name in columns if name not in df.columns]
+        if unknown_columns:
+            raise BarryDFException(
+                "Could not select columns. Missing columns: %s"
+                % (",".join(sorted(unknown_columns)))
+            )
+        return df.loc[:, columns]
+    except BarryDFException:
+        raise
+    except Exception as e:
+        raise BarryDFException("Could not select dataframe columns") from e
+
+
+def filter_df(df, filter_expr):
+    """Filter DataFrame rows using pandas query expression."""
+    try:
+        return df.query(filter_expr)
+    except Exception as e:
+        raise BarryDFException("Could not filter dataframe with expression %s" % (filter_expr)) from e
+
+
+def drop_duplicates_df(df, subset=None):
+    """Drop duplicate rows in DataFrame."""
+    try:
+        return df.drop_duplicates(subset=subset)
+    except Exception as e:
+        raise BarryDFException("Could not drop duplicates in dataframe") from e

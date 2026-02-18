@@ -11,3 +11,7 @@ class BarryExportException(Exception):
 
 class BarryDFException(Exception):
     """Raise exception while performing transformation to a dataframe."""
+
+
+class BarryArgumentException(Exception):
+    """Raise exception for invalid CLI argument combinations."""
